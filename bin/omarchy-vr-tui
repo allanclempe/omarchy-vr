@@ -13,10 +13,11 @@ pause() {
 
 while true; do
   clear
-  st=$("$CTL" status --json 2>/dev/null || echo '{"state":"disconnected","enabled":false,"paired_name":"","fps":0,"latency_ms":0}')
+  st=$("$CTL" status --json 2>/dev/null || echo '{"state":"disconnected","enabled":false,"bitrate":"10M","paired_name":"","fps":0,"latency_ms":0}')
   state=$(jq -r '.state' <<<"$st")
   paired=$(jq -r '.paired_name // ""' <<<"$st")
   enabled=$(jq -r '.enabled' <<<"$st")
+  bitrate=$(jq -r '.bitrate // "10M"' <<<"$st")
   fps=$(jq -r '.fps' <<<"$st")
   lat=$(jq -r '.latency_ms' <<<"$st")
 
@@ -37,8 +38,8 @@ while true; do
     "" \
     "Status:   $status_line" \
     "Headset:  ${paired:-none}" \
-    "Layout:   Left: WS 4  |  Center: WS 1, 2, 3  |  Right: WS 5" \
-    "Mode:     Immersive default  ·  Highlight border on-head only"
+    "Stream:   Bitrate ${bitrate}  ·  Highlight border on-head only" \
+    "Layout:   Left: WS 4  |  Center: WS 1, 2, 3  |  Right: WS 5"
   echo
 
   if [[ $enabled == "true" ]]; then
@@ -47,8 +48,12 @@ while true; do
     primary="Connect Quest VR"
   fi
 
+  bitrate_label="Set stream bitrate (now ${bitrate})"
   choice=$(gum choose \
     "$primary" \
+    "$bitrate_label" \
+    "Enable 4K Quest capture (ADB)" \
+    "Pull Quest screenshots & videos" \
     "Pair / Update Quest 3 via USB" \
     "Pair Quest 3 over Wi-Fi (6-digit code)" \
     "View VR logs" \
@@ -61,6 +66,30 @@ while true; do
       ;;
     "Disconnect Quest VR")
       gum spin --title "Disconnecting Quest VR and restoring laptop..." -- "$CTL" disconnect
+      ;;
+    "$bitrate_label")
+      echo
+      rate_pick=$(gum choose \
+        "10M  — low bandwidth" \
+        "20M  — balanced" \
+        "30M  — sharp (recommended)" \
+        "50M  — max quality" \
+        "Back" || echo "Back")
+      if [[ $rate_pick != "Back" && -n $rate_pick ]]; then
+        new_rate=${rate_pick%% *}
+        "$CTL" bitrate "$new_rate" || true
+        pause
+      fi
+      ;;
+    "Enable 4K Quest capture (ADB)")
+      echo
+      "$CTL" quest-4k-capture || true
+      pause
+      ;;
+    "Pull Quest screenshots & videos")
+      echo
+      "$CTL" pull-media || true
+      pause
       ;;
     "Pair / Update Quest 3 via USB")
       echo

@@ -19,8 +19,10 @@ echo "==> Removing systemd units, symlinks, plugin, and install directory"
 rm -f \
   "$SYSTEMD_DIR/omarchy-vr-presence.service" \
   "$SYSTEMD_DIR/emersia-daemon.service" \
+  "$SYSTEMD_DIR/emersia-daemon.service.d/quality.conf" \
   "$BIN_DIR/omarchy-vr-ctl" \
   "$BIN_DIR/omarchy-vr-tui"
+rmdir "$SYSTEMD_DIR/emersia-daemon.service.d" 2>/dev/null || true
 rm -rf "$PLUGIN_DST" "$HYPR_DIR/omarchy-vr" "$INSTALL_DIR"
 systemctl --user daemon-reload 2>/dev/null || true
 

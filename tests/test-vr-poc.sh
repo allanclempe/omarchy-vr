@@ -264,6 +264,104 @@ if command -v omarchy >/dev/null 2>&1; then
   fi
 fi
 
+echo "=== 7. Bitrate drop-in, 4K Quest capture & media pull ==="
+CFG_HOME="$TMP/cfg"
+STATE_HOME="$TMP/state"
+MEDIA_OUT="$TMP/media"
+ADB_LOG="$TMP/adb.log"
+SYS_LOG="$TMP/sys.log"
+mkdir -p "$CFG_HOME/systemd/user" "$STATE_HOME/omarchy-vr" "$MEDIA_OUT"
+cat >"$CFG_HOME/systemd/user/emersia-daemon.service" <<'EOF'
+[Service]
+ExecStart=%h/.local/bin/emersia-daemon serve --stream-port 47800 --encoder vaapi --bitrate 10M
+EOF
+
+cat >"$MOCK_BIN/systemctl" <<'EOF'
+#!/usr/bin/env bash
+echo "systemctl $*" >> "${MOCK_SYS_LOG:-$MOCK_LOG}"
+exit 0
+EOF
+cat >"$MOCK_BIN/adb" <<'EOF'
+#!/usr/bin/env bash
+echo "adb $*" >> "$MOCK_ADB_LOG"
+# Strip leading -s <serial>
+if [[ "${1:-}" == "-s" ]]; then shift 2; fi
+case "${1:-}" in
+  devices)
+    printf 'List of devices attached\nMOCKQUEST123\tdevice\n'
+    ;;
+  shell)
+    shift
+    case "$*" in
+      "setprop "*) exit 0 ;;
+      "getprop debug.oculus.capture.width")   echo "3840" ;;
+      "getprop debug.oculus.capture.height")  echo "2160" ;;
+      "getprop debug.oculus.capture.bitrate") echo "40000000" ;;
+      "ip -4 -o addr show wlan0")             echo "4: wlan0 inet 10.0.0.42/24 brd 10.0.0.255 scope global wlan0" ;;
+      "ls -1 '/sdcard/Oculus/Screenshots'"*)
+        printf 'org.emersia.client-20260101-120000.jpg\nother.game-20260101-120001.jpg\n'
+        ;;
+      "ls -1 '/sdcard/Oculus/VideoShots'"*)
+        printf 'org.emersia.client-20260101-120002-0.mp4\n'
+        ;;
+    esac
+    ;;
+  pull)
+    dst="$3"
+    printf 'mock-media-bytes\n' >"$dst"
+    ;;
+  tcpip)
+    exit 0
+    ;;
+esac
+EOF
+chmod +x "$MOCK_BIN/systemctl" "$MOCK_BIN/adb"
+
+got_rate=$(XDG_CONFIG_HOME="$CFG_HOME" "$VR_DIR/bin/omarchy-vr-ctl" bitrate)
+assert_eq "initial bitrate read from unit" "$got_rate" "10M"
+
+if XDG_CONFIG_HOME="$CFG_HOME" "$VR_DIR/bin/omarchy-vr-ctl" bitrate "bogus" 2>/dev/null; then
+  bad "invalid bitrate should be rejected"
+else
+  ok "invalid bitrate rejected"
+fi
+
+PATH="$MOCK_BIN:$PATH" MOCK_SYS_LOG="$SYS_LOG" XDG_CONFIG_HOME="$CFG_HOME" \
+  "$VR_DIR/bin/omarchy-vr-ctl" bitrate 30m >/dev/null
+DROPIN="$CFG_HOME/systemd/user/emersia-daemon.service.d/quality.conf"
+[[ -f $DROPIN ]] && ok "bitrate writes quality.conf drop-in" || bad "missing quality.conf drop-in"
+grep -q -- '--encoder vaapi --bitrate 30M' "$DROPIN" && ok "drop-in preserves encoder & uppercases 30M" || bad "drop-in contents unexpected"
+grep -q 'systemctl --user daemon-reload' "$SYS_LOG"  && ok "bitrate triggers daemon-reload" || bad "missing daemon-reload"
+grep -q 'systemctl --user restart emersia-daemon.service' "$SYS_LOG" && ok "bitrate restarts active daemon" || bad "missing daemon restart"
+got_rate=$(XDG_CONFIG_HOME="$CFG_HOME" "$VR_DIR/bin/omarchy-vr-ctl" bitrate)
+assert_eq "bitrate reflects drop-in override" "$got_rate" "30M"
+st_rate=$(PATH="$MOCK_BIN:$PATH" MOCK_SYS_LOG="$SYS_LOG" XDG_CONFIG_HOME="$CFG_HOME" EMERSIA_BIN="$MOCK_BIN/emersia-bad" \
+  "$VR_DIR/bin/omarchy-vr-ctl" status --json | jq -r '.bitrate')
+assert_eq "status --json exposes bitrate" "$st_rate" "30M"
+
+PATH="$MOCK_BIN:$PATH" MOCK_ADB_LOG="$ADB_LOG" XDG_STATE_HOME="$STATE_HOME" \
+  "$VR_DIR/bin/omarchy-vr-ctl" quest-4k-capture >/dev/null
+grep -q 'setprop debug.oculus.capture.width 3840' "$ADB_LOG"     && ok "quest-4k-capture sets width 3840" || bad "missing width prop"
+grep -q 'setprop debug.oculus.capture.height 2160' "$ADB_LOG"    && ok "quest-4k-capture sets height 2160" || bad "missing height prop"
+grep -q 'setprop debug.oculus.capture.bitrate 40000000' "$ADB_LOG" && ok "quest-4k-capture sets bitrate 40000000" || bad "missing bitrate prop"
+grep -q 'tcpip 5555' "$ADB_LOG"                                  && ok "quest-4k-capture enables wireless adb over USB" || bad "missing tcpip 5555"
+assert_eq "quest-4k-capture refreshes saved quest-ip" "$(cat "$STATE_HOME/omarchy-vr/quest-ip")" "10.0.0.42"
+
+out1=$(PATH="$MOCK_BIN:$PATH" MOCK_ADB_LOG="$ADB_LOG" XDG_STATE_HOME="$STATE_HOME" OMARCHY_VR_MEDIA_DIR="$MEDIA_OUT" \
+  "$VR_DIR/bin/omarchy-vr-ctl" pull-media)
+[[ -s "$MEDIA_OUT/quest-vr-20260101-120000.jpg" ]]   && ok "pull-media pulls emersia screenshot" || bad "missing pulled jpg"
+[[ -s "$MEDIA_OUT/quest-vr-20260101-120002-0.mp4" ]] && ok "pull-media pulls emersia video" || bad "missing pulled mp4"
+[[ ! -e "$MEDIA_OUT/other.game-20260101-120001.jpg" ]] && ok "pull-media skips non-emersia files by default" || bad "pulled unrelated game screenshot"
+grep -q 'Pulled 2 new file(s), skipped 0 existing' <<<"$out1" && ok "pull-media reports initial counts" || bad "wrong pull counts: $out1"
+
+out2=$(PATH="$MOCK_BIN:$PATH" MOCK_ADB_LOG="$ADB_LOG" XDG_STATE_HOME="$STATE_HOME" OMARCHY_VR_MEDIA_DIR="$MEDIA_OUT" \
+  "$VR_DIR/bin/omarchy-vr-ctl" pull-media)
+grep -q 'Pulled 0 new file(s), skipped 2 existing' <<<"$out2" && ok "pull-media skips already-downloaded files" || bad "idempotent skip failed: $out2"
+
+PATH="$MOCK_BIN:$PATH" MOCK_ADB_LOG="$ADB_LOG" XDG_STATE_HOME="$STATE_HOME" OMARCHY_VR_MEDIA_DIR="$MEDIA_OUT" \
+  "$VR_DIR/bin/omarchy-vr-ctl" pull-media --all >/dev/null
+[[ -s "$MEDIA_OUT/other.game-20260101-120001.jpg" ]] && ok "pull-media --all includes non-emersia files" || bad "--all missed other.game screenshot"
+
 echo
 echo "SUMMARY: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]
