@@ -1,0 +1,7 @@
+*.apk
+*.keystore
+*.idsig
+emersia/
+build/
+target/
+.DS_Store

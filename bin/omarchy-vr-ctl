@@ -1,0 +1,256 @@
+#!/usr/bin/env bash
+# omarchy-vr-ctl: Single control interface for Quest VR PoC (used by Omarchy bar plugin + TUI).
+set -euo pipefail
+
+VR_DIR="${OMARCHY_VR_DIR:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)}"
+EMERSIA="${EMERSIA_BIN:-$HOME/.local/bin/emersia}"
+EMERSIA_SRC="${EMERSIA_SRC:-${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-vr/emersia}"
+resolve_apk() {
+  local cand
+  for cand in \
+    "${OMARCHY_VR_APK:-}" \
+    "$VR_DIR/emersia.apk" \
+    "${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-vr/emersia.apk" \
+    "$EMERSIA_SRC/client/android/build/emersia.apk"; do
+    if [[ -n $cand && -f $cand ]]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+APK="${OMARCHY_VR_APK:-$EMERSIA_SRC/client/android/build/emersia.apk}"
+DAEMON_UNIT="emersia-daemon.service"
+PRESENCE_UNIT="omarchy-vr-presence.service"
+BORDER_UNIT="omarchy-vr-monitor-border.service"
+INHIBIT_UNIT="omarchy-vr-inhibit.service"
+QUEST_IP_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-vr/quest-ip"
+
+unit_active() {
+  systemctl --user is-active --quiet "$1" 2>/dev/null
+}
+
+valid_json_obj() {
+  jq -e 'type == "object"' >/dev/null 2>&1 <<<"$1"
+}
+
+save_quest_ip() {
+  local ip="$1"
+  [[ -n $ip ]] || return 0
+  mkdir -p "$(dirname "$QUEST_IP_FILE")"
+  printf '%s\n' "$ip" >"$QUEST_IP_FILE"
+}
+
+adb_nudge_immersive() {
+  command -v adb >/dev/null 2>&1 || return 0
+  local serial=""
+  serial=$(adb devices </dev/null 2>/dev/null | awk 'NR>1 && $2=="device" {print $1; exit}')
+  if [[ -z $serial && -f $QUEST_IP_FILE ]]; then
+    local qip
+    qip=$(cat "$QUEST_IP_FILE" 2>/dev/null || true)
+    if [[ -n $qip ]]; then
+      timeout 1.5 adb connect "${qip}:5555" </dev/null >/dev/null 2>&1 || true
+      serial=$(adb devices </dev/null 2>/dev/null | awk 'NR>1 && $2=="device" {print $1; exit}')
+    fi
+  fi
+  if [[ -n $serial ]]; then
+    timeout 2 adb -s "$serial" shell am start -n org.emersia.client/.ImmersiveActivity </dev/null >/dev/null 2>&1 || true
+  fi
+}
+
+cmd_status() {
+  local json_mode=0
+  [[ "${1:-}" == "--json" ]] && json_mode=1
+
+  local daemon_active=false presence_active=false border_active=false
+  unit_active "$DAEMON_UNIT" && daemon_active=true
+  unit_active "$PRESENCE_UNIT" && presence_active=true
+  unit_active "$BORDER_UNIT" && border_active=true
+
+  local status_json='{}' devices_json='{}' raw=""
+  if [[ $daemon_active == true && -x $EMERSIA ]]; then
+    raw=$("$EMERSIA" status --json 2>/dev/null || true)
+    valid_json_obj "$raw" && status_json="$raw"
+    raw=$("$EMERSIA" devices --json 2>/dev/null || true)
+    valid_json_obj "$raw" && devices_json="$raw"
+  fi
+
+  local out
+  out=$(jq -n \
+    --argjson daemon_active "$daemon_active" \
+    --argjson presence_active "$presence_active" \
+    --argjson border_active "$border_active" \
+    --argjson st "$status_json" \
+    --argjson dv "$devices_json" '
+    ($dv.devices // [] | map(select(.revoked != true))) as $active_devs |
+    ($active_devs | length) as $paired_count |
+    (($active_devs[0].name) // "") as $paired_name |
+    ($st.connected_devices // 0) as $connected |
+    ($st.headset_worn == true) as $worn |
+    ($st.streaming == true) as $streaming |
+    ($st.avg_latency_ms // $st.latency_ms // 0) as $latency |
+    ($st.capture_measured_fps // $st.measured_fps // 0) as $fps |
+    ($daemon_active and $presence_active) as $enabled |
+    (
+      if ($daemon_active and ($paired_count == 0)) then "unpaired"
+      elif ($enabled | not) then "disconnected"
+      elif $worn then "wearing"
+      elif ($connected > 0) then "connected"
+      else "ready"
+      end
+    ) as $state |
+    {
+      enabled: $enabled,
+      state: $state,
+      daemon_active: $daemon_active,
+      presence_active: $presence_active,
+      border_active: $border_active,
+      paired_count: $paired_count,
+      paired_name: $paired_name,
+      connected_devices: $connected,
+      headset_worn: $worn,
+      streaming: $streaming,
+      latency_ms: (($latency * 10 | round) / 10),
+      fps: ($fps | round)
+    }
+  ')
+
+  if ((json_mode)); then
+    printf '%s\n' "$out"
+  else
+    jq -r '"State: \(.state) | Enabled: \(.enabled) | Paired: \(.paired_name // "none") (\(.paired_count)) | Connected: \(.connected_devices) | Worn: \(.headset_worn) | Streaming: \(.streaming) | \(.fps) fps / \(.latency_ms) ms"' <<<"$out"
+  fi
+}
+
+cmd_connect() {
+  systemctl --user start "$DAEMON_UNIT"
+  systemctl --user start "$PRESENCE_UNIT"
+  # Non-blocking best-effort nudge if Quest is reachable on adb (all FDs detached)
+  nohup bash -c '"$0" _nudge' "${BASH_SOURCE[0]}" </dev/null >/dev/null 2>&1 &
+  cmd_status
+}
+
+cmd_restore() {
+  systemctl --user stop "$BORDER_UNIT" "$INHIBIT_UNIT" 2>/dev/null || true
+  systemctl --user reset-failed "$BORDER_UNIT" "$INHIBIT_UNIT" 2>/dev/null || true
+  if [[ -x $EMERSIA ]]; then
+    "$EMERSIA" stop >/dev/null 2>&1 || true
+  fi
+  local mons settings_file
+  # Always restore desktop audio routing if VR virtual sink was left active.
+  OMARCHY_VR_SOURCE_ONLY=1 bash -c 'source "$1/bin/vr-presence-daemon.sh" && leave_vr_audio' _ "$VR_DIR" >/dev/null 2>&1 || true
+  settings_file="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/monitors/settings"
+  if [[ -f $settings_file ]]; then
+    local tmp
+    tmp=$(mktemp "${settings_file}.XXXXXX") && {
+      awk -F'\t' -v OFS='\t' '
+        $NF ~ /^VR-[123]$/ { next }
+        $NF ~ /^VR-(LEFT|CENTER|RIGHT)$/ { $2 = "" }
+        { print }
+      ' "$settings_file" >"$tmp"
+      if ! cmp -s "$tmp" "$settings_file"; then mv "$tmp" "$settings_file"; else rm -f "$tmp"; fi
+    }
+  fi
+  mons=$(hyprctl monitors -j 2>/dev/null || echo '[]')
+  if jq -e 'any(.[]; .name | startswith("VR-")) or (any(.[]; .name == "eDP-1") | not)' <<<"$mons" >/dev/null 2>&1; then
+    if jq -e 'any(.[]; (.name | startswith("VR-")) and (.x < 3200))' <<<"$mons" >/dev/null 2>&1; then
+      hyprctl reload >/dev/null 2>&1 || true
+      sleep 0.15
+    fi
+    omarchy hyprland monitor internal on >/dev/null 2>&1 || true
+    sleep 0.3
+    for m in VR-RIGHT VR-CENTER VR-LEFT VR-3 VR-2 VR-1; do
+      hyprctl output remove "$m" >/dev/null 2>&1 || true
+    done
+  fi
+}
+
+cmd_disconnect() {
+  # Stopping presence service triggers its clean fold-back (stops stream, border, restores eDP-1 + WS 1..5)
+  systemctl --user stop "$PRESENCE_UNIT" 2>/dev/null || true
+  systemctl --user reset-failed "$PRESENCE_UNIT" 2>/dev/null || true
+  cmd_restore
+  cmd_status
+}
+
+cmd_toggle() {
+  if unit_active "$PRESENCE_UNIT" && unit_active "$DAEMON_UNIT"; then
+    cmd_disconnect
+  else
+    cmd_connect
+  fi
+}
+
+cmd_pair_usb() {
+  command -v adb >/dev/null 2>&1 || { echo "adb not installed (sudo pacman -S android-tools)" >&2; exit 1; }
+  APK=$(resolve_apk || true)
+  [[ -n $APK && -f $APK ]] || { echo "emersia.apk not found — run $VR_DIR/bin/build-emersia-apk.sh or set OMARCHY_VR_APK" >&2; exit 1; }
+
+  systemctl --user start "$DAEMON_UNIT"
+  sleep 0.5
+
+  # Always target the USB-connected Quest (-d) so wireless adb never causes
+  # "more than one device/emulator" errors.
+  local state
+  state=$(adb -d get-state 2>/dev/null || true)
+  if [[ $state != "device" ]]; then
+    echo "No authorized Quest on USB. Plug into Left-front or Right USB-C and allow USB debugging." >&2
+    exit 1
+  fi
+
+  echo "==> Installing Emersia APK (Immersive default)..."
+  adb -d install -r "$APK"
+
+  echo "==> Reading headset public key..."
+  adb -d shell am start -n org.emersia.client/.MainActivity --ez panel_mode true >/dev/null 2>&1 || true
+  local ident=""
+  for _ in $(seq 1 40); do
+    ident=$(adb -d shell run-as org.emersia.client cat files/device.pub 2>/dev/null | tr -d '\r' || true)
+    [[ -n $ident ]] && break
+    sleep 0.15
+  done
+  [[ -n $ident ]] || { echo "Could not read Quest device.pub (check adb -d logcat -s emersia)" >&2; exit 1; }
+  local device_pub device_id
+  read -r device_pub device_id <<<"$ident"
+
+  if ! "$EMERSIA" devices --json | jq -e --arg id "$device_id" 'any(.devices[]?; .id == $id and (.revoked != true))' >/dev/null 2>&1; then
+    echo "==> Pairing headset $device_id..."
+    local code model
+    code=$("$EMERSIA" pair new --json | jq -r '.code')
+    model=$(adb -d shell getprop ro.product.model | tr -d '\r' | tr ' ' '-')
+    "$EMERSIA" pair accept "$code" --name "${model:-Quest-3}" --public-key "$device_pub" >/dev/null
+  else
+    echo "==> Headset $device_id already paired."
+  fi
+
+  local quest_ip host_ip host_key
+  quest_ip=$(adb -d shell ip -4 -o addr show wlan0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | tr -d '\r')
+  [[ -n $quest_ip ]] || { echo "Quest has no Wi-Fi IP." >&2; exit 1; }
+  save_quest_ip "$quest_ip"
+  host_ip=$(ip -4 route get "$quest_ip" | grep -oP 'src \K\S+')
+  host_key=$("$EMERSIA" status --json | jq -r '.host_public_key // empty')
+  [[ -n $host_key && $host_key != "null" ]] || { echo "Could not read emersia-daemon host_public_key." >&2; exit 1; }
+
+  echo "==> Saving host ($host_ip:47800) on Quest & launching Immersive mode..."
+  adb -d shell am force-stop org.emersia.client >/dev/null 2>&1 || true
+  adb -d shell am start -n org.emersia.client/.MainActivity \
+    --es server "${host_ip}:47800" --es host_key "$host_key" >/dev/null
+
+  adb -d tcpip 5555 >/dev/null 2>&1 || true
+  systemctl --user start "$PRESENCE_UNIT"
+  echo "==> Done! Unplug the cable and put on your Quest 3."
+}
+
+case "${1:-status}" in
+  status)     shift; cmd_status "$@" ;;
+  connect)    cmd_connect ;;
+  disconnect) cmd_disconnect ;;
+  toggle)     cmd_toggle ;;
+  pair-usb)   cmd_pair_usb ;;
+  _nudge)     adb_nudge_immersive ;;
+  _restore)   cmd_restore ;;
+  *)
+    echo "Usage: $0 {status [--json]|connect|disconnect|toggle|pair-usb}" >&2
+    exit 2
+    ;;
+esac

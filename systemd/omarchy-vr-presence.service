@@ -1,0 +1,15 @@
+[Unit]
+Description=Omarchy VR Presence — auto-unfold workspaces and audio onto Quest 3
+After=graphical-session.target emersia-daemon.service
+Wants=emersia-daemon.service
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/omarchy-vr/bin/vr-presence-daemon.sh
+ExecStopPost=-%h/.local/share/omarchy-vr/bin/omarchy-vr-ctl _restore
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

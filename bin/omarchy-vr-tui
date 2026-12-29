@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# omarchy-vr-tui: Clean PoC TUI for connecting, disconnecting, and pairing Quest 3 VR.
+set -euo pipefail
+
+CTL="${OMARCHY_VR_CTL:-$HOME/.local/bin/omarchy-vr-ctl}"
+EMERSIA="${EMERSIA_BIN:-$HOME/.local/bin/emersia}"
+
+pause() {
+  echo
+  read -r -n 1 -s -p "Press any key to continue..." || true
+  echo
+}
+
+while true; do
+  clear
+  st=$("$CTL" status --json 2>/dev/null || echo '{"state":"disconnected","enabled":false,"paired_name":"","fps":0,"latency_ms":0}')
+  state=$(jq -r '.state' <<<"$st")
+  paired=$(jq -r '.paired_name // ""' <<<"$st")
+  enabled=$(jq -r '.enabled' <<<"$st")
+  fps=$(jq -r '.fps' <<<"$st")
+  lat=$(jq -r '.latency_ms' <<<"$st")
+
+  case "$state" in
+    wearing)      status_line="Wearing · 3 curved screens active (${fps} fps, ${lat} ms)" ;;
+    connected)    status_line="Connected · Put Quest 3 on your head to unfold VR" ;;
+    ready)        status_line="Ready · Open Emersia on Quest 3 and put it on" ;;
+    unpaired)     status_line="No headset paired yet" ;;
+    disconnected) status_line="Disconnected (laptop mode)" ;;
+    *)            status_line="$state" ;;
+  esac
+
+  gum style \
+    --border rounded \
+    --padding "1 2" \
+    --border-foreground 39 \
+    "$(gum style --bold --foreground 39 '󰢔  Omarchy Quest VR (PoC)')" \
+    "" \
+    "Status:   $status_line" \
+    "Headset:  ${paired:-none}" \
+    "Layout:   Left: WS 4  |  Center: WS 1, 2, 3  |  Right: WS 5" \
+    "Mode:     Immersive default  ·  Highlight border on-head only"
+  echo
+
+  if [[ $enabled == "true" ]]; then
+    primary="Disconnect Quest VR"
+  else
+    primary="Connect Quest VR"
+  fi
+
+  choice=$(gum choose \
+    "$primary" \
+    "Pair / Update Quest 3 via USB" \
+    "Pair Quest 3 over Wi-Fi (6-digit code)" \
+    "View VR logs" \
+    "Refresh" \
+    "Quit" || echo "Quit")
+
+  case "$choice" in
+    "Connect Quest VR")
+      gum spin --title "Enabling Quest VR..." -- "$CTL" connect
+      ;;
+    "Disconnect Quest VR")
+      gum spin --title "Disconnecting Quest VR and restoring laptop..." -- "$CTL" disconnect
+      ;;
+    "Pair / Update Quest 3 via USB")
+      echo
+      "$CTL" pair-usb || true
+      pause
+      ;;
+    "Pair Quest 3 over Wi-Fi (6-digit code)")
+      echo
+      echo "Open Emersia on your Quest 3 and tap 'Pair with a PC', then confirm the 6-digit code:"
+      "$EMERSIA" pair headset || true
+      pause
+      ;;
+    "View VR logs")
+      echo
+      echo "=== omarchy-vr-presence.service ==="
+      journalctl --user -u omarchy-vr-presence.service -n 20 --no-pager || true
+      echo
+      echo "=== emersia-daemon.service ==="
+      journalctl --user -u emersia-daemon.service -n 15 --no-pager || true
+      pause
+      ;;
+    "Refresh")
+      continue
+      ;;
+    "Quit"|"")
+      exit 0
+      ;;
+  esac
+done

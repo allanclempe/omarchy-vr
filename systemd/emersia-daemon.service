@@ -1,0 +1,17 @@
+[Unit]
+Description=Emersia host daemon (VR desktop streaming)
+Documentation=https://github.com/nicklin11/emersia
+PartOf=graphical-session.target
+After=graphical-session.target
+Requisite=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/emersia-daemon serve --stream-port 47800 --encoder sw --bitrate 10M
+Restart=on-failure
+RestartSec=2
+Nice=-5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=graphical-session.target

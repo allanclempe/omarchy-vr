@@ -1,0 +1,22 @@
+{
+  "title": "Quest VR",
+  "state.wearing": "Wearing · 3 screens",
+  "state.connected": "Connected · Put on",
+  "state.ready": "Ready · Open Quest app",
+  "state.disconnected": "Disconnected",
+  "state.unpaired": "Not paired",
+  "tooltip.wearing": "Quest VR: Wearing (%1) · Right-click to disconnect",
+  "tooltip.connected": "Quest VR: Connected (%1) · Put headset on or right-click to disconnect",
+  "tooltip.ready": "Quest VR: Ready (%1) · Open Emersia on Quest or right-click to disconnect",
+  "tooltip.disconnected": "Quest VR: Disconnected · Right-click to connect",
+  "tooltip.unpaired": "Quest VR: No headset paired · Click to set up",
+  "headset.paired": "Headset: %1",
+  "headset.none": "No headset paired yet",
+  "layout.summary": "Left: WS 4  ·  Center: WS 1–3  ·  Right: WS 5",
+  "metrics.live": "%1 fps  ·  %2 ms  ·  Immersive",
+  "action.connect": "Connect Quest",
+  "action.disconnect": "Disconnect",
+  "action.pair": "Pair Quest",
+  "action.working": "Working…",
+  "action.tui": "Open VR TUI"
+}

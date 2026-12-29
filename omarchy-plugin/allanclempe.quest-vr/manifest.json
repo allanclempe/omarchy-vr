@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "allanclempe.quest-vr",
+  "name": "Quest VR",
+  "version": "1.0.0",
+  "author": "allanclempe",
+  "description": "Connect or disconnect Meta Quest 3 VR workspaces",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Quest VR",
+    "description": "Connect or disconnect Meta Quest 3 VR workspaces",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

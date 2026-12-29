@@ -1,0 +1,17 @@
+#!/bin/sh
+# Native ARM64 Linux -> Android API 29 clang+lld wrapper (uses host clang + Android NDK sysroot).
+set -eu
+
+SDK="${ANDROID_HOME:-$HOME/.local/share/android-sdk}"
+NDK_VER="${ANDROID_NDK_VERSION:-27.2.12479018}"
+TOOLCHAIN="$SDK/ndk/$NDK_VER/toolchains/llvm/prebuilt/linux-x86_64"
+SYSROOT="$TOOLCHAIN/sysroot"
+
+exec /usr/bin/clang \
+  --target=aarch64-linux-android29 \
+  --sysroot="$SYSROOT" \
+  -fuse-ld=lld \
+  -L"$SYSROOT/usr/lib/aarch64-linux-android/29" \
+  -L"$SYSROOT/usr/lib/aarch64-linux-android" \
+  -L"$TOOLCHAIN/lib/clang/18/lib/linux/aarch64" \
+  "$@"
