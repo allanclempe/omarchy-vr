@@ -362,6 +362,112 @@ PATH="$MOCK_BIN:$PATH" MOCK_ADB_LOG="$ADB_LOG" XDG_STATE_HOME="$STATE_HOME" OMAR
   "$VR_DIR/bin/omarchy-vr-ctl" pull-media --all >/dev/null
 [[ -s "$MEDIA_OUT/other.game-20260101-120001.jpg" ]] && ok "pull-media --all includes non-emersia files" || bad "--all missed other.game screenshot"
 
+echo "=== 8. Hyprland Lua syntax & double-tap SUPER+SHIFT+arrow tests ==="
+if command -v luac >/dev/null 2>&1; then
+  for lf in hypr/bindings-vr.lua hypr/monitors-vr.lua; do
+    if luac -p "$VR_DIR/$lf"; then ok "luac -p $lf"; else bad "luac -p $lf"; fi
+  done
+fi
+if command -v lua >/dev/null 2>&1; then
+  if lua - "$VR_DIR/hypr/bindings-vr.lua" <<'LUA'
+local path = arg[1]
+local binds, log, timers = {}, {}, {}
+local active_win = nil
+local ws_windows = {}
+local monitors_by_dir = {}
+
+hl = {
+  get_monitor = function(name) return monitors_by_dir[name] end,
+  get_active_monitor = function() return { name = "VR-CENTER" } end,
+  get_active_window = function() return active_win end,
+  get_workspace = function() return nil end,
+  get_workspace_windows = function() return ws_windows end,
+  dispatch = function(cmd) log[#log + 1] = cmd end,
+  timer = function(fn, opts) timers[#timers + 1] = { fn = fn, opts = opts } end,
+  dsp = {
+    window = {
+      swap = function(t) return "swap:" .. t.direction end,
+      move = function(t) return "winmove:" .. (t.workspace or t.monitor or "") end,
+    },
+    workspace = { move = function(t) return "wsmove:" .. t.monitor end },
+    focus = function(t) return "focus:" .. (t.monitor or t.workspace or "") end,
+  },
+}
+o = {
+  rebind = function(key, _desc, fn) binds[key] = fn end,
+  workspaces = {
+    workspace_id = function(_m, slot) return 20 + slot end,
+    focus = function() return function() end end,
+    move_window = function() return function() end end,
+    move_window_to_monitor = function(dir)
+      return function() log[#log + 1] = "move_mon:" .. dir end
+    end,
+  },
+}
+
+dofile(path)
+local function reset() log = {}; timers = {} end
+local function flush_timers()
+  local copy = timers; timers = {}
+  for _, t in ipairs(copy) do t.fn() end
+end
+
+local winA = { address = "0xA", floating = false, fullscreen = 0, workspace = { id = 21 }, at = { x = 0, y = 0 }, size = { x = 900, y = 1000 } }
+local winB = { address = "0xB", floating = false, fullscreen = 0, workspace = { id = 21 }, at = { x = 920, y = 0 }, size = { x = 900, y = 1000 } }
+local winF = { address = "0xF", floating = true,  fullscreen = 0, workspace = { id = 21 }, at = { x = 100, y = 100 }, size = { x = 800, y = 600 } }
+
+-- 1. Single tap with tiled neighbor on same workspace -> swaps immediately, no monitor move
+monitors_by_dir = { l = { name = "VR-LEFT" }, r = { name = "VR-RIGHT" } }
+ws_windows = { winA, winB }
+active_win = winB
+reset()
+binds["SUPER + SHIFT + LEFT"]()
+assert(#log == 1 and log[1] == "swap:l", "expected in-workspace swap:l")
+
+-- 2. Second rapid tap -> moves window to left monitor
+binds["SUPER + SHIFT + LEFT"]()
+assert(#log == 2 and log[2] == "move_mon:l", "expected move_mon:l on double-tap")
+
+-- 3. Single tap at outer edge of monitor -> stops at edge (does NOT cross-swap)
+active_win = winA
+reset()
+binds["SUPER + SHIFT + LEFT"]()
+assert(#log == 0, "expected stop at edge on single tap, got " .. (#log))
+-- Second rapid tap -> moves to left monitor
+binds["SUPER + SHIFT + LEFT"]()
+assert(#log == 1 and log[1] == "move_mon:l", "expected move_mon:l from edge double-tap")
+
+-- 4. Timer expiry clears pending double-tap
+reset()
+binds["SUPER + SHIFT + LEFT"]()
+flush_timers()
+binds["SUPER + SHIFT + LEFT"]()
+assert(#log == 0, "expected expired double-tap to stay at edge")
+
+-- 5. Floating window double-tap -> moves across monitor
+ws_windows = { winF }
+active_win = winF
+reset()
+binds["SUPER + SHIFT + RIGHT"]()
+assert(#log == 0, "floating single tap stays put")
+binds["SUPER + SHIFT + RIGHT"]()
+assert(#log == 1 and log[1] == "move_mon:r", "floating double-tap moves to right monitor")
+
+-- 6. Single-screen mode (no monitor in direction) -> passes through to swap
+monitors_by_dir = {}
+ws_windows = { winA }
+active_win = winA
+reset()
+binds["SUPER + SHIFT + LEFT"]()
+assert(#log == 1 and log[1] == "swap:l", "single-monitor fallback should dispatch swap:l")
+LUA
+  then
+    ok "double-tap SUPER+SHIFT+arrow state machine (6 scenarios)"
+  else
+    bad "double-tap SUPER+SHIFT+arrow Lua test failed"
+  fi
+fi
+
 echo
 echo "SUMMARY: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]

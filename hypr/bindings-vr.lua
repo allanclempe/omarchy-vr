@@ -71,3 +71,92 @@ for ws, cfg in ipairs(vr_targets) do
     end
   end)
 end
+
+-- Double-tap SUPER + SHIFT + arrows (within 350 ms) to move the active window
+-- to the adjacent monitor — even when that monitor is empty or holds only
+-- floating windows. Single tap keeps normal in-monitor swap with zero delay
+-- and stops at the monitor edge instead of pulling a window from the neighbor.
+local DOUBLE_TAP_MS = 350
+local pending_dir = nil
+local pending_addr = nil
+local pending_gen = 0
+
+local function has_same_workspace_neighbor(win, dir)
+  if win.floating or (win.fullscreen or 0) ~= 0 or not win.workspace then
+    return false
+  end
+  local cx = win.at.x + win.size.x / 2
+  local cy = win.at.y + win.size.y / 2
+  local w_left, w_right = win.at.x, win.at.x + win.size.x
+  local w_top, w_bottom = win.at.y, win.at.y + win.size.y
+  for _, other in ipairs(hl.get_workspace_windows(tostring(win.workspace.id))) do
+    if other.address ~= win.address and not other.floating then
+      local ox = other.at.x + other.size.x / 2
+      local oy = other.at.y + other.size.y / 2
+      local o_left, o_right = other.at.x, other.at.x + other.size.x
+      local o_top, o_bottom = other.at.y, other.at.y + other.size.y
+      local y_overlap = o_top < w_bottom and o_bottom > w_top
+      local x_overlap = o_left < w_right and o_right > w_left
+      if dir == "l" and y_overlap and ox < cx - 1 then
+        return true
+      elseif dir == "r" and y_overlap and ox > cx + 1 then
+        return true
+      elseif dir == "u" and x_overlap and oy < cy - 1 then
+        return true
+      elseif dir == "d" and x_overlap and oy > cy + 1 then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+local arrow_dirs = {
+  { key = "LEFT",  dir = "l", label = "Swap left (2x: move to left monitor)" },
+  { key = "RIGHT", dir = "r", label = "Swap right (2x: move to right monitor)" },
+  { key = "UP",    dir = "u", label = "Swap up (2x: move to up monitor)" },
+  { key = "DOWN",  dir = "d", label = "Swap down (2x: move to down monitor)" },
+}
+
+for _, cfg in ipairs(arrow_dirs) do
+  local swap_fallback = hl.dsp.window.swap({ direction = cfg.dir })
+  local move_monitor = o.workspaces.move_window_to_monitor(cfg.dir)
+
+  o.rebind("SUPER + SHIFT + " .. cfg.key, cfg.label, function()
+    local win = hl.get_active_window()
+    if not win then
+      return
+    end
+    -- No monitor in this direction (e.g. single-screen laptop, outer VR edge):
+    -- behave identically to stock Omarchy swap.
+    if not hl.get_monitor(cfg.dir) then
+      pending_dir = nil
+      pending_addr = nil
+      hl.dispatch(swap_fallback)
+      return
+    end
+
+    if pending_dir == cfg.dir and pending_addr == win.address then
+      pending_dir = nil
+      pending_addr = nil
+      pending_gen = pending_gen + 1
+      move_monitor()
+      return
+    end
+
+    pending_gen = pending_gen + 1
+    local my_gen = pending_gen
+    pending_dir = cfg.dir
+    pending_addr = win.address
+    hl.timer(function()
+      if pending_gen == my_gen then
+        pending_dir = nil
+        pending_addr = nil
+      end
+    end, { timeout = DOUBLE_TAP_MS, type = "oneshot" })
+
+    if has_same_workspace_neighbor(win, cfg.dir) then
+      hl.dispatch(swap_fallback)
+    end
+  end)
+end
