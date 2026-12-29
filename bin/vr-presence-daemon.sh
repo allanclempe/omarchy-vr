@@ -28,6 +28,7 @@ DISCONNECT_GRACE_TICKS=8   # 8 * 0.5s = 4.0s debounce after lifting headset off
 vr_active=0
 worn_ticks=0
 zero_ticks=0
+stalled_ticks=0
 stopping=0
 declare -A SAVED_EXTRA_WS=()
 
@@ -80,6 +81,14 @@ headset_worn() {
   local val
   val=$("$EMERSIA" status --json 2>/dev/null \
     | jq -r 'if (.headset_worn == true and (.connected_devices // 0) > 0) then 1 else 0 end' 2>/dev/null \
+    | head -n 1 || true)
+  [[ $val == "1" ]] && echo 1 || echo 0
+}
+
+stream_is_active() {
+  local val
+  val=$("$EMERSIA" status --json 2>/dev/null \
+    | jq -r 'if .streaming == true then 1 else 0 end' 2>/dev/null \
     | head -n 1 || true)
   [[ $val == "1" ]] && echo 1 || echo 0
 }
@@ -514,10 +523,22 @@ while (( ! stopping )); do
       if (( worn_ticks >= ENTER_CONFIRM_TICKS )); then
         enter_vr || sleep 3
         worn_ticks=0
+        stalled_ticks=0
       fi
+    elif (( $(stream_is_active) == 0 )); then
+      stalled_ticks=$((stalled_ticks + 1))
+      if (( stalled_ticks >= 2 )) \
+         && has_monitor VR-LEFT && has_monitor VR-CENTER && has_monitor VR-RIGHT; then
+        log "Emersia stream dropped while headset worn — restarting VR-LEFT/CENTER/RIGHT"
+        "$EMERSIA" --fps 60 start VR-LEFT VR-CENTER VR-RIGHT >/dev/null 2>&1 || true
+        stalled_ticks=0
+      fi
+    else
+      stalled_ticks=0
     fi
   else
     worn_ticks=0
+    stalled_ticks=0
     if (( vr_active == 1 )); then
       zero_ticks=$((zero_ticks + 1))
       if (( zero_ticks >= DISCONNECT_GRACE_TICKS )); then

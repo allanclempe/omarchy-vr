@@ -326,10 +326,13 @@ cmd_restore() {
 }
 
 cmd_disconnect() {
-  # Stopping presence service triggers its clean fold-back (stops stream, border, restores eDP-1 + WS 1..5)
+  # Stopping presence service triggers its clean fold-back (stops stream, border, restores eDP-1 + WS 1..5);
+  # also stop emersia-daemon so an idle/sleeping headset cannot keep re-handshaking while disconnected.
   systemctl --user stop "$PRESENCE_UNIT" 2>/dev/null || true
   systemctl --user reset-failed "$PRESENCE_UNIT" 2>/dev/null || true
   cmd_restore
+  systemctl --user stop "$DAEMON_UNIT" 2>/dev/null || true
+  systemctl --user reset-failed "$DAEMON_UNIT" 2>/dev/null || true
   cmd_status
 }
 
